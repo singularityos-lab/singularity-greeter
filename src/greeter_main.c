@@ -405,7 +405,7 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
     st.avatar = u ? u->avatar : NULL;
     st.background = u ? u->bg : NULL;
     st.password_dots = loginui_password_chars(password, password_len);
-    st.status_text = status_text[0] ? status_text : key_text() ? key_text() : (sinty_guest() ? "Guest mode: nothing is kept on this computer" : gpu_text);
+    st.status_text = status_text[0] ? status_text : key_text() ? key_text() : (sinty_guest() ? "Guest mode, nothing stays on this computer" : gpu_text);
     st.status_error = status_error;
     if (recovery_mode)
         st.auth_label = recovery_step == 0 ? "Recovery code" : (auth_has_tpm ? "New PIN" : "New passphrase");
@@ -783,7 +783,7 @@ static void begin_authentication(void) {
         g_strlcpy(pending_password, badge_ticket, sizeof pending_password);
         memset(badge_ticket, 0, sizeof badge_ticket);
         badge_session = true;
-        snprintf(status_text, sizeof status_text, "%s", "Opening a session from the Sinty Key...");
+        snprintf(status_text, sizeof status_text, "%s", "Opening the Sinty Key session…");
         greetd_create_session(BADGE_USER);
         return;
     }
@@ -905,7 +905,7 @@ static void submit_password(void) {
         greetd_post_response(pending_password);
         pending_password[0] = '\0';
         auth_prompt_waiting = false;
-        snprintf(status_text, sizeof status_text, "%s", "Authenticating...");
+        snprintf(status_text, sizeof status_text, "%s", "Authenticating…");
     } else {
         snprintf(status_text, sizeof status_text, "%s", "Waiting for fingerprint or password prompt");
     }
@@ -958,7 +958,7 @@ static void greetd_handle(void) {
                         greetd_post_response(pending_password);
                         pending_password[0] = '\0';
                         auth_prompt_waiting = false;
-                        snprintf(status_text, sizeof status_text, "%s", "Authenticating...");
+                        snprintf(status_text, sizeof status_text, "%s", "Authenticating…");
                         status_error = false;
                     } else {
                         auth_prompt_waiting = true;
@@ -1009,7 +1009,7 @@ static void greetd_handle(void) {
                 if (badge_session && !requested_restart) {
                     badge_session = false;
                     badge_end();
-                    snprintf(status_text, sizeof status_text, "%s", "The session from the Sinty Key could not start.");
+                    snprintf(status_text, sizeof status_text, "%s", "The Sinty Key session failed to start.");
                     status_error = true;
                 }
                 bool failed = status_error;
@@ -1796,12 +1796,12 @@ static void badge_reply(GObject *source, GAsyncResult *res, gpointer data) {
     badge_opening = false;
     if (!v) {
         char *name = err ? g_dbus_error_get_remote_error(err) : NULL;
-        const char *why = "The Sinty Key could not be opened.";
+        const char *why = "Couldn't open the Sinty Key.";
         if (name && g_str_has_suffix(name, ".WrongPin")) why = "Incorrect PIN";
         else if (name && g_str_has_suffix(name, ".Disabled")) why = "This computer does not open sessions from a Sinty Key.";
-        else if (name && g_str_has_suffix(name, ".Unverified")) why = "This computer is not running a verified system, so the Sinty Key stays closed.";
-        else if (name && g_str_has_suffix(name, ".Busy")) why = "A session from a Sinty Key is already open on this computer.";
-        else if (name && g_str_has_suffix(name, ".SecurityKeyRequired")) why = "Plug in the security key of this Sinty Key and touch it.";
+        else if (name && g_str_has_suffix(name, ".Unverified")) why = "Unverified system, the Sinty Key stays locked.";
+        else if (name && g_str_has_suffix(name, ".Busy")) why = "A Sinty Key session is already open.";
+        else if (name && g_str_has_suffix(name, ".SecurityKeyRequired")) why = "Insert this Sinty Key's security key and touch it.";
         snprintf(status_text, sizeof status_text, "%s", why);
         status_error = true;
         g_free(name);
@@ -1819,7 +1819,7 @@ static void badge_reply(GObject *source, GAsyncResult *res, gpointer data) {
 
 static void badge_open(const char *pin) {
     badge_opening = true;
-    snprintf(status_text, sizeof status_text, "%s", "Opening the Sinty Key...");
+    snprintf(status_text, sizeof status_text, "%s", "Opening the Sinty Key…");
     status_error = false;
     g_dbus_proxy_call(keyd, "Badge", g_variant_new("(ss)", key_device, pin),
                       G_DBUS_CALL_FLAGS_NONE, 60000, NULL, badge_reply, NULL);
@@ -1836,10 +1836,10 @@ static bool key_for_selected(void) {
 }
 
 static const char *key_text(void) {
-    if (key_foreign()) return "Sinty Key from another computer. Enter its PIN to open your session from it.";
+    if (key_foreign()) return "Sinty Key from another computer. Enter its PIN.";
     if (!key_for_selected()) return NULL;
     if (strcmp(key_state, "copy") == 0) return "This Sinty Key is an older copy. Open it with the recovery code.";
-    if (strcmp(key_state, "locked") == 0) return "Sinty Key connected. It opens with your PIN, then a touch on its security key if it has one.";
+    if (strcmp(key_state, "locked") == 0) return "Sinty Key connected. Enter your PIN.";
     return "Sinty Key open";
 }
 
