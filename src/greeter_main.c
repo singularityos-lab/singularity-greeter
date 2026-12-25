@@ -93,9 +93,16 @@ static struct rect power_hit;
 static struct rect power_item[3];
 static bool power_open = false;
 static double ptr_x, ptr_y;
+static LoginUiAccess access_options;
+static struct rect access_hit;
+enum focus { FOCUS_FIELD, FOCUS_USERS, FOCUS_SESSION, FOCUS_ACCESS, FOCUS_POWER, FOCUS_COUNT };
+static enum focus focus = FOCUS_FIELD;
+static int power_focus = -1;
+static char said_status[128];
 static LoginUiKeypad keypad;
 static int keypad_default = -1;
 static bool keypad_shown = false;
+static bool keypad_docked = false;
 static LoginUiGesture gesture;
 static int surface_h = 0;
 
@@ -158,6 +165,12 @@ static void badge_end(void);
 /* ── chrome + render ────────────────────────────────────────────────────── */
 
 #define PANEL_RADIUS 16
+
+static const char *auth_label(void) {
+    if (recovery_mode)
+        return recovery_step == 0 ? "Recovery code" : (auth_has_tpm ? "New PIN" : "New passphrase");
+    return auth_is_pin ? (auth_has_tpm ? "PIN" : "Passphrase") : "Password";
+}
 
 static const char *power_labels[3] = { "Sleep", "Restart", "Shut Down" };
 
@@ -386,7 +399,11 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
     cairo_t *cr;
     struct loginui_buffer *b = loginui_pool_buffer(shm, pool, 2, w * s, h * s, &cr);
     if (!b) return;
-    cairo_scale(cr, s, s);
+    double ui = loginui_access_scale(&access_options);
+    int pixels_w = w * s, pixels_h = h * s;
+    cairo_scale(cr, s * ui, s * ui);
+    w = (int)(w / ui);
+    h = (int)(h / ui);
 
     struct g_user *u = (n_users > 0) ? &users[sel_user] : NULL;
 
@@ -407,14 +424,12 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
     st.password_dots = loginui_password_chars(password, password_len);
     st.status_text = status_text[0] ? status_text : key_text() ? key_text() : (sinty_guest() ? "Guest mode, nothing stays on this computer" : gpu_text);
     st.status_error = status_error;
-    if (recovery_mode)
-        st.auth_label = recovery_step == 0 ? "Recovery code" : (auth_has_tpm ? "New PIN" : "New passphrase");
-    else
-        st.auth_label = auth_is_pin ? (auth_has_tpm ? "PIN" : "Passphrase") : "Password";
+    st.auth_label = auth_label();
+    st.field_unfocused = focus != FOCUS_FIELD;
 
     bool compact = loginui_compact(w, h);
     surface_h = h;
-    keypad_shown = compact && (touch || !keyboard);
+    keypad_shown = compact && (touch || !keyboard || access_options.on[LOGINUI_ACCESS_KEYBOARD]);
     bool digits = recovery_mode ? (recovery_step == 1 && auth_is_pin && auth_has_tpm) : (auth_is_pin && auth_has_tpm);
     LoginUiKeypadPage page = digits ? LOGINUI_KEYPAD_DIGITS : LOGINUI_KEYPAD_LETTERS;
     if ((int)page != keypad_default) {
@@ -422,7 +437,8 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
         loginui_keypad_set_page(&keypad, page);
     }
     st.cover = keypad_shown ? gesture.cover : 0.0;
-    st.keypad = keypad_shown ? &keypad : NULL;
+    keypad_docked = !compact && access_options.on[LOGINUI_ACCESS_KEYBOARD];
+    st.keypad = keypad_shown || keypad_docked ? &keypad : NULL;
     bool covered_now = keypad_shown && gesture.cover > 0.5;
 
     double cx, cy, cw, ch;
@@ -456,6 +472,7 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
                 loginui_set_color(cr, loginui_style()->focus);
                 cairo_set_line_width(cr, 2);
                 cairo_stroke(cr);
+                if (focus == FOCUS_USERS) loginui_access_focus_ring(cr, ux - 3, y - 3, a + 6, a + 6, a / 2 + 3);
             }
         }
     }
@@ -471,10 +488,11 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
         loginui_surface(cr, sx, sy, cw2, chh, chh / 2.0);
         loginui_text(cr, "Sans 12", sname, sx + cw2 / 2.0, sy + (chh - th) / 2.0, 1, text.r, text.g, text.b);
         session_hit = (struct rect){ sx, sy, cw2, chh, true };
+        if (focus == FOCUS_SESSION) loginui_access_focus_ring(cr, sx, sy, cw2, chh, chh / 2.0);
     }
     (void)cx; (void)cy; (void)cw; (void)ch;
 
-    if (os_logo && !compact) {
+    if (os_logo && !compact && !keypad_docked) {
         int lw = cairo_image_surface_get_width(os_logo);
         int lh = cairo_image_surface_get_height(os_logo);
         cairo_set_source_surface(cr, os_logo, (w - lw) / 2.0, h - 18 - lh);
@@ -485,6 +503,17 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
     loginui_surface(cr, pcx - pr, pcy - pr, 2 * pr, 2 * pr, pr);
     draw_power_glyph(cr, pcx, pcy, pr);
     power_hit = (struct rect){ pcx - pr, pcy - pr, 2 * pr, 2 * pr, true };
+    if (focus == FOCUS_POWER && !power_open)
+        loginui_access_focus_ring(cr, pcx - pr, pcy - pr, 2 * pr, 2 * pr, pr);
+
+    double acx = pcx - 2 * pr - 12;
+    loginui_surface(cr, acx - pr, pcy - pr, 2 * pr, 2 * pr, pr);
+    loginui_access_glyph(cr, acx, pcy, pr, loginui_style()->text);
+    access_hit = (struct rect){ acx - pr, pcy - pr, 2 * pr, 2 * pr, true };
+    if (focus == FOCUS_ACCESS && !access_options.open)
+        loginui_access_focus_ring(cr, acx - pr, pcy - pr, 2 * pr, 2 * pr, pr);
+    loginui_access_render(cr, &access_options, w - 16, pcy + pr + 8, w, h);
+
     for (int i = 0; i < 3; i++) power_item[i].valid = false;
     if (power_open) {
         double mw = 160, mh = 36, mx = w - 16 - mw, my = pcy + pr + 8;
@@ -493,6 +522,7 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
         for (int i = 0; i < 3; i++) {
             double iy = my + 4 + i * mh;
             power_item[i] = (struct rect){ mx, iy, mw, mh, true };
+            if (i == power_focus) loginui_access_focus_ring(cr, mx + 7, iy + 5, mw - 14, mh - 10, 6);
             loginui_text(cr, "Sans 12", power_labels[i], mx + 14, iy + (mh - 16) / 2.0, 0, text.r, text.g, text.b);
         }
     }
@@ -518,7 +548,7 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
     cairo_destroy(cr);
     wl_surface_set_buffer_scale(surface, s);
     wl_surface_attach(surface, b->wl_buffer, 0, 0);
-    wl_surface_damage_buffer(surface, 0, 0, w * s, h * s);
+    wl_surface_damage_buffer(surface, 0, 0, pixels_w, pixels_h);
     wl_surface_commit(surface);
 }
 
@@ -536,7 +566,14 @@ static bool covered(void) {
     return loginui_gesture_covered(&gesture, keypad_shown);
 }
 
+static void say_status(void) {
+    if (strcmp(said_status, status_text) == 0) return;
+    snprintf(said_status, sizeof said_status, "%s", status_text);
+    loginui_access_say(&access_options, status_text);
+}
+
 static void render_all(void) {
+    say_status();
     if (preview) {
         if (pv_configured) render_surface(pv_surface, pv_pool, pv_w, pv_h);
         return;
@@ -1107,14 +1144,8 @@ static cairo_surface_t *load_user_bg(const char *user) {
     }
 
     if (!bg) {
-        const char *fb[] = {
-            "/opt/local/share/backgrounds/singularity/default.png",
-            "/usr/local/share/backgrounds/singularity/default.png",
-            "/usr/share/backgrounds/singularity/default.png",
-            NULL
-        };
-        for (int i = 0; fb[i] && !bg; i++)
-            if (access(fb[i], R_OK) == 0) bg = loginui_load_wallpaper(fb[i], 960);
+        const char *standard = loginui_default_wallpaper();
+        if (standard) bg = loginui_load_wallpaper(standard, 960);
     }
     return bg;
 }
@@ -1347,16 +1378,146 @@ static bool in_rect(struct rect *r) {
            ptr_y >= r->y && ptr_y <= r->y + r->h;
 }
 
+static void say_field(void) {
+    struct g_user *u = n_users > 0 ? &users[sel_user] : NULL;
+    char text[600];
+    snprintf(text, sizeof text, "%s. %s, text field.",
+             u ? (u->realname[0] ? u->realname : u->username) : "Login screen", auth_label());
+    loginui_access_say(&access_options, text);
+}
+
+static void say_focus(void) {
+    char text[600];
+    switch (focus) {
+    case FOCUS_FIELD:
+        say_field();
+        return;
+    case FOCUS_USERS:
+        snprintf(text, sizeof text, "User %s, %d of %d. Use the left and right arrows to change.",
+                 users[sel_user].realname[0] ? users[sel_user].realname : users[sel_user].username, sel_user + 1, n_users);
+        break;
+    case FOCUS_SESSION:
+        snprintf(text, sizeof text, "Session %s. Press Space to change.", sessions[sel_session].name);
+        break;
+    case FOCUS_ACCESS:
+        snprintf(text, sizeof text, "Accessibility, button.");
+        break;
+    default:
+        snprintf(text, sizeof text, "Power, button.");
+        break;
+    }
+    loginui_access_say(&access_options, text);
+}
+
+static void set_focus(enum focus next) {
+    focus = next;
+    say_focus();
+    render_all();
+}
+
+static bool focusable(enum focus f) {
+    if (f == FOCUS_USERS) return n_users > 1;
+    if (f == FOCUS_SESSION) return n_sessions > 1;
+    return true;
+}
+
+static void move_focus(int step) {
+    int next = focus;
+    do next = (next + step + FOCUS_COUNT) % FOCUS_COUNT; while (!focusable((enum focus)next));
+    set_focus((enum focus)next);
+}
+
+static void select_user(int i) {
+    sel_user = i;
+    restore_session_for_user();
+    status_text[0] = '\0';
+    memset(password, 0, sizeof password);
+    password_len = 0;
+    restart_authentication();
+}
+
+static void next_session(void) {
+    sel_session = (sel_session + 1) % n_sessions;
+}
+
+static void toggle_access(int option) {
+    if (!loginui_access_toggle(&access_options, option)) return;
+    loginui_access_save(&access_options);
+    if (option == LOGINUI_ACCESS_READER && access_options.on[option] && !access_options.open) say_focus();
+    render_all();
+}
+
+static void open_power(bool open, bool from_keyboard) {
+    power_open = open;
+    power_focus = open && from_keyboard ? 0 : -1;
+    if (open) loginui_access_open(&access_options, false, false);
+    if (power_focus >= 0) loginui_access_say(&access_options, power_labels[0]);
+}
+
+static void open_access(bool open, bool from_keyboard) {
+    if (open) power_open = false;
+    loginui_access_open(&access_options, open, from_keyboard);
+}
+
 static void pointer_click(void) {
+    if (access_options.open) {
+        int option = loginui_access_option_at(&access_options, ptr_x, ptr_y);
+        if (option >= 0) { toggle_access(option); return; }
+        if (loginui_access_contains(&access_options, ptr_x, ptr_y)) return;
+        open_access(false, false);
+        if (in_rect(&access_hit)) { render_all(); return; }
+    }
     if (power_open) {
         for (int i = 0; i < 3; i++) if (in_rect(&power_item[i])) { power_open = false; power_action(i); render_all(); return; }
         if (!in_rect(&power_hit)) { power_open = false; render_all(); return; }
     }
-    if (in_rect(&power_hit)) { power_open = !power_open; render_all(); return; }
-    if (in_rect(&session_hit) && n_sessions > 1) { sel_session = (sel_session + 1) % n_sessions; render_all(); return; }
-    for (int i = 0; i < n_users; i++) if (in_rect(&user_hit[i])) {
-        sel_user = i; restore_session_for_user(); status_text[0] = '\0'; memset(password, 0, sizeof password); password_len = 0; restart_authentication(); render_all(); return;
+    if (in_rect(&power_hit)) { open_power(!power_open, false); render_all(); return; }
+    if (in_rect(&access_hit)) { open_access(true, false); render_all(); return; }
+    if (in_rect(&session_hit) && n_sessions > 1) { next_session(); render_all(); return; }
+    for (int i = 0; i < n_users; i++) if (in_rect(&user_hit[i])) { select_user(i); render_all(); return; }
+    if (focus != FOCUS_FIELD) set_focus(FOCUS_FIELD);
+}
+
+static bool power_key(xkb_keysym_t sym) {
+    switch (sym) {
+    case XKB_KEY_Escape: power_open = false; break;
+    case XKB_KEY_Down: case XKB_KEY_Tab: power_focus = (power_focus + 1) % 3; break;
+    case XKB_KEY_Up: case XKB_KEY_ISO_Left_Tab: power_focus = (power_focus + 2) % 3; break;
+    case XKB_KEY_Return: case XKB_KEY_KP_Enter: case XKB_KEY_space:
+        if (power_focus < 0) return true;
+        power_open = false;
+        power_action(power_focus);
+        render_all();
+        return true;
+    default: return false;
     }
+    if (power_open) loginui_access_say(&access_options, power_labels[power_focus]);
+    else say_focus();
+    render_all();
+    return true;
+}
+
+static bool focus_key(xkb_keysym_t sym) {
+    if (focus == FOCUS_FIELD) return false;
+    bool activate = sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || sym == XKB_KEY_space;
+    if (focus == FOCUS_USERS && (sym == XKB_KEY_Left || sym == XKB_KEY_Right)) {
+        select_user((sel_user + (sym == XKB_KEY_Right ? 1 : n_users - 1)) % n_users);
+        say_focus();
+    } else if (!activate) {
+        return false;
+    } else if (focus == FOCUS_USERS) {
+        focus = FOCUS_FIELD;
+        say_focus();
+    } else if (focus == FOCUS_SESSION) {
+        next_session();
+        say_focus();
+    } else if (focus == FOCUS_ACCESS) {
+        open_access(true, true);
+    } else {
+        open_power(true, true);
+    }
+    render_all();
+    return true;
 }
 
 static void type_text(const char *buf, size_t n) {
@@ -1365,11 +1526,13 @@ static void type_text(const char *buf, size_t n) {
         password_len += n;
         password[password_len] = '\0';
         status_text[0] = '\0';
+        loginui_access_say(&access_options, "star");
         render_all();
     }
 }
 
 static void erase_last(void) {
+    if (password_len > 0) loginui_access_say(&access_options, "deleted");
     while (password_len > 0 && ((unsigned char)password[password_len - 1] & 0xC0) == 0x80)
         password[--password_len] = '\0';
     if (password_len > 0) password[--password_len] = '\0';
@@ -1394,10 +1557,17 @@ static void input_press(double x, double y) {
         if (in_rect(&notice_hit)) accept_signin_notice();
         return;
     }
-    if (power_open || in_rect(&power_hit)) {
+    if (power_open || in_rect(&power_hit) || access_options.open || in_rect(&access_hit)) {
         gesture.last_input = handoff_now();
         gesture.pressing = false;
         pointer_click();
+        return;
+    }
+    if (keypad_docked) {
+        gesture.last_input = handoff_now();
+        keypad.pressed = loginui_keypad_key_at(&keypad, x, y);
+        if (keypad.pressed >= 0) render_all();
+        else pointer_click();
         return;
     }
     int before = keypad.pressed;
@@ -1412,6 +1582,7 @@ static void input_press(double x, double y) {
 
 static void input_motion(double x, double y) {
     ptr_x = x; ptr_y = y;
+    if (keypad_docked) return;
     if (loginui_gesture_motion(&gesture, &keypad, keypad_shown, x, y, surface_h, handoff_now()) == LOGINUI_GESTURE_REDRAW)
         render_all();
 }
@@ -1419,6 +1590,14 @@ static void input_motion(double x, double y) {
 static void input_release(double x, double y) {
     if (notice_pending) return;
     int key = -1;
+    if (keypad_docked) {
+        key = keypad.pressed;
+        keypad.pressed = -1;
+        if (key < 0) return;
+        if (loginui_keypad_key_at(&keypad, x, y) == key) keypad_activate(key);
+        render_all();
+        return;
+    }
     switch (loginui_gesture_release(&gesture, &keypad, keypad_shown, x, y, handoff_now(), &key)) {
     case LOGINUI_GESTURE_REDRAW: render_all(); break;
     case LOGINUI_GESTURE_KEY: keypad_activate(key); break;
@@ -1426,12 +1605,16 @@ static void input_release(double x, double y) {
     }
 }
 
+static double to_ui(wl_fixed_t v) {
+    return wl_fixed_to_double(v) / loginui_access_scale(&access_options);
+}
+
 static void pt_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
-    ptr_x = wl_fixed_to_double(x); ptr_y = wl_fixed_to_double(y);
+    ptr_x = to_ui(x); ptr_y = to_ui(y);
 }
 static void pt_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *sf) {}
 static void pt_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
-    input_motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
+    input_motion(to_ui(x), to_ui(y));
 }
 static void pt_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
                       uint32_t button, uint32_t state) {
@@ -1454,7 +1637,7 @@ static void tc_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
                     struct wl_surface *sf, int32_t id, wl_fixed_t x, wl_fixed_t y) {
     if (gesture.touch_id >= 0) return;
     gesture.touch_id = id;
-    gesture.touch_x = wl_fixed_to_double(x); gesture.touch_y = wl_fixed_to_double(y);
+    gesture.touch_x = to_ui(x); gesture.touch_y = to_ui(y);
     input_press(gesture.touch_x, gesture.touch_y);
 }
 static void tc_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id) {
@@ -1464,7 +1647,7 @@ static void tc_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, i
 }
 static void tc_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y) {
     if (id != gesture.touch_id) return;
-    gesture.touch_x = wl_fixed_to_double(x); gesture.touch_y = wl_fixed_to_double(y);
+    gesture.touch_x = to_ui(x); gesture.touch_y = to_ui(y);
     input_motion(gesture.touch_x, gesture.touch_y);
 }
 static void tc_frame(void *d, struct wl_touch *t) {}
@@ -1517,9 +1700,30 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial,
         return;
     }
 
+    bool alt = xkb_state_mod_name_is_active(xkb_state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0;
+    bool logo = xkb_state_mod_name_is_active(xkb_state, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0;
+    bool shift = xkb_state_mod_name_is_active(xkb_state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0;
+    int option = loginui_access_shortcut(sym, logo, alt);
+    if (option >= 0) { toggle_access(option); return; }
+
+    switch (loginui_access_key(&access_options, sym, shift, &option)) {
+    case LOGINUI_ACCESS_KEY_TOGGLE: toggle_access(option); return;
+    case LOGINUI_ACCESS_KEY_CLOSED: say_focus(); render_all(); return;
+    case LOGINUI_ACCESS_KEY_USED: render_all(); return;
+    default: break;
+    }
+    if (power_open && power_key(sym)) return;
+    if (focus_key(sym)) return;
+    if (focus != FOCUS_FIELD && sym != XKB_KEY_Tab && sym != XKB_KEY_ISO_Left_Tab && sym != XKB_KEY_F1 &&
+        xkb_keysym_to_utf32(sym) != 0) {
+        focus = FOCUS_FIELD;
+        if (sym == XKB_KEY_Escape) say_focus();
+    }
+
     switch (sym) {
     case XKB_KEY_Return:
     case XKB_KEY_KP_Enter:
+        loginui_access_say(&access_options, "Signing in");
         submit_password();
         return;
     case XKB_KEY_BackSpace:
@@ -1532,7 +1736,10 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial,
         render_all();
         return;
     case XKB_KEY_Tab:
-        if (n_users > 1) { sel_user = (sel_user + 1) % n_users; restore_session_for_user(); memset(password, 0, sizeof password); password_len = 0; status_text[0] = '\0'; restart_authentication(); render_all(); }
+        move_focus(shift ? -1 : 1);
+        return;
+    case XKB_KEY_ISO_Left_Tab:
+        move_focus(-1);
         return;
     case XKB_KEY_F1:
         /* Forgot PIN? Enter the in-process recovery mode (the greeter stays unprivileged;
@@ -1899,6 +2106,7 @@ static void keyd_attach(const char *username) {
 
 int main(int argc, char **argv) {
     loginui_gesture_init(&gesture);
+    loginui_access_load(&access_options);
     t_start_ms = now_ms();
     phase("main entered");
     for (int i = 1; i < argc; i++) {
@@ -1967,6 +2175,7 @@ int main(int argc, char **argv) {
     wl_display_roundtrip(display);
 
     phase("first surface committed");
+    say_field();
     begin_authentication();
     int wfd = wl_display_get_fd(display);
     int last_min = -1;
