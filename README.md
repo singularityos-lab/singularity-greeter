@@ -1,10 +1,10 @@
-# Singularity Greeter
+# Sinty Greeter
 
 > [!IMPORTANT]
 > Report bugs and request features in the
-> [Singularity Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
+> [Sinty Desktop tracker](https://github.com/singularityos-lab/singularity-desktop/issues/new/choose).
 
-The login screen of the Singularity Desktop. It is written in C, talks to greetd
+The login screen of the Sinty Desktop. It is written in C, talks to greetd
 and draws with [singularity-loginui](https://github.com/singularityos-lab/singularity-loginui).
 
 ## Requirements
