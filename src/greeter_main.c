@@ -811,11 +811,12 @@ static bool sinty_wait_text(char *out, size_t n) {
 static void begin_authentication(void) {
     bool badge = badge_ticket[0] != '\0';
     if (preview || recovery_mode || (n_users == 0 && !badge) || greetd_fd < 0 || awaiting_auth) return;
+    bool showing_failure = auth_restart_pending && status_error && status_text[0] != '\0';
     awaiting_auth = true;
     auth_prompt_waiting = false;
     auth_restart_pending = false;
     pending_password[0] = '\0';
-    status_error = false;
+    status_error = showing_failure;
     if (badge) {
         g_strlcpy(pending_password, badge_ticket, sizeof pending_password);
         memset(badge_ticket, 0, sizeof badge_ticket);
