@@ -28,11 +28,16 @@
 #include <gio/gio.h>
 #include <json-glib/json-glib.h>
 #include <pango/pangocairo.h>
+#include <libintl.h>
+#include <locale.h>
 
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 #include "loginui.h"
 #include <sinty-system/v1.h>
+
+#define _(text) gettext(text)
+#define N_(text) (text)
 
 /* ── model ──────────────────────────────────────────────────────────────── */
 
@@ -58,7 +63,7 @@ static cairo_surface_t *os_logo = NULL;
 static char password[1024];
 static size_t password_len = 0;
 static char pending_password[1024];
-static char status_text[128] = "";
+static char status_text[256] = "";
 static const char *gpu_text = NULL;
 static const char *channel_label = NULL;
 static bool auth_is_pin = false; /* SintyOS: the credential is a PIN, not a Unix password */
@@ -168,11 +173,16 @@ static void badge_end(void);
 
 static const char *auth_label(void) {
     if (recovery_mode)
-        return recovery_step == 0 ? "Recovery code" : (auth_has_tpm ? "New PIN" : "New passphrase");
-    return auth_is_pin ? (auth_has_tpm ? "PIN" : "Passphrase") : "Password";
+        return recovery_step == 0 ? _("Recovery code") : (auth_has_tpm ? _("New PIN") : _("New passphrase"));
+    return auth_is_pin ? (auth_has_tpm ? _("PIN") : _("Passphrase")) : _("Password");
 }
 
-static const char *power_labels[3] = { "Sleep", "Restart", "Shut Down" };
+static const char *wrong_secret(void) {
+    if (!auth_is_pin) return _("Incorrect password");
+    return auth_has_tpm ? _("Incorrect PIN") : _("Incorrect passphrase");
+}
+
+static const char *power_labels[3] = { N_("Sleep"), N_("Restart"), N_("Shut Down") };
 
 static void draw_power_glyph(cairo_t *cr, double cx, double cy, double r) {
     loginui_set_color(cr, loginui_style()->text);
@@ -263,7 +273,7 @@ static void draw_crash_panel(cairo_t *cr, int w, int h) {
     double ph = (shown + 1) * lh + pad * 2 + 8;
     double pw = w * 0.86, px = (w - pw) / 2.0, py = h - ph - (loginui_compact(w, h) ? 102 : 72);
     if (py < 8) py = 8;
-    const char *title = "Desktop error - photograph this screen", *title_font = "Sans Bold 13";
+    const char *title = _("Desktop error - photograph this screen"), *title_font = "Sans Bold 13";
     int tw = 0, th = 0;
     loginui_text_size(cr, title_font, title, &tw, &th);
     if (tw > pw - 2 * pad) title_font = "Sans Bold 11";
@@ -307,7 +317,7 @@ static void load_signin_notice(void) {
             JsonObject *o = json_node_get_object(root);
             if (policy_string(o, "signin.notice-text", notice_text, sizeof notice_text) &&
                 !policy_string(o, "signin.notice-title", notice_title, sizeof notice_title))
-                snprintf(notice_title, sizeof notice_title, "Notice");
+                snprintf(notice_title, sizeof notice_title, "%s", _("Notice"));
         }
     }
     g_object_unref(parser);
@@ -365,8 +375,8 @@ static void draw_signin_notice(cairo_t *cr, int w, int h) {
     loginui_set_color(cr, style->accent);
     cairo_fill(cr);
     int lw = 0, lh = 0;
-    loginui_text_size(cr, "Sans Bold 12", "Accept", &lw, &lh);
-    loginui_text(cr, "Sans Bold 12", "Accept", bx + bw / 2.0, by + (bh - lh) / 2.0, 1,
+    loginui_text_size(cr, "Sans Bold 12", _("Accept"), &lw, &lh);
+    loginui_text(cr, "Sans Bold 12", _("Accept"), bx + bw / 2.0, by + (bh - lh) / 2.0, 1,
                  style->accent_fg.r, style->accent_fg.g, style->accent_fg.b);
     notice_hit = (struct rect){ bx, by, bw, bh, true };
 }
@@ -411,7 +421,7 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
     struct tm tm; localtime_r(&now, &tm);
     char tbuf[32], dbuf[64];
     strftime(tbuf, sizeof tbuf, "%H:%M", &tm);
-    strftime(dbuf, sizeof dbuf, "%A, %B %e", &tm);
+    strftime(dbuf, sizeof dbuf, _("%A, %B %e"), &tm);
 
     LoginUiState st = {0};
     st.width = w;
@@ -422,7 +432,7 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
     st.avatar = u ? u->avatar : NULL;
     st.background = u ? u->bg : NULL;
     st.password_dots = loginui_password_chars(password, password_len);
-    st.status_text = status_text[0] ? status_text : key_text() ? key_text() : (sinty_guest() ? "Guest mode, nothing stays on this computer" : gpu_text);
+    st.status_text = status_text[0] ? status_text : key_text() ? key_text() : (sinty_guest() ? _("Guest mode, nothing stays on this computer") : gpu_text);
     st.status_error = status_error;
     st.auth_label = auth_label();
     st.field_unfocused = focus != FOCUS_FIELD;
@@ -523,7 +533,7 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
             double iy = my + 4 + i * mh;
             power_item[i] = (struct rect){ mx, iy, mw, mh, true };
             if (i == power_focus) loginui_access_focus_ring(cr, mx + 7, iy + 5, mw - 14, mh - 10, 6);
-            loginui_text(cr, "Sans 12", power_labels[i], mx + 14, iy + (mh - 16) / 2.0, 0, text.r, text.g, text.b);
+            loginui_text(cr, "Sans 12", _(power_labels[i]), mx + 14, iy + (mh - 16) / 2.0, 0, text.r, text.g, text.b);
         }
     }
 
@@ -542,7 +552,7 @@ static void render_surface(struct wl_surface *surface, struct loginui_buffer **p
     if (applying_update) {
         double p = loginui_progress_curve(0.0, 0.9, handoff_now() - applying_t0, 20.0);
         loginui_render_brand_progress(cr, w, h, render_scale, brand_logo, p, 1.0);
-        loginui_render_brand_notice(cr, w, h, render_scale, "Installing update", 1.0);
+        loginui_render_brand_notice(cr, w, h, render_scale, _("Installing update"), 1.0);
     }
 
     cairo_destroy(cr);
@@ -803,8 +813,8 @@ static bool sinty_wait_text(char *out, size_t n) {
     g_free(data);
     long long left = until - (long long)time(NULL);
     if (left <= 0) return false;
-    if (left < 120) snprintf(out, n, "Too many attempts. Try again in %lld seconds.", left);
-    else snprintf(out, n, "Too many attempts. Try again in %lld minutes.", (left + 59) / 60);
+    if (left < 120) snprintf(out, n, _("Too many attempts. Try again in %lld seconds."), left);
+    else snprintf(out, n, _("Too many attempts. Try again in %lld minutes."), (left + 59) / 60);
     return true;
 }
 
@@ -821,12 +831,12 @@ static void begin_authentication(void) {
         g_strlcpy(pending_password, badge_ticket, sizeof pending_password);
         memset(badge_ticket, 0, sizeof badge_ticket);
         badge_session = true;
-        snprintf(status_text, sizeof status_text, "%s", "Opening the Sinty Key session…");
+        snprintf(status_text, sizeof status_text, "%s", _("Opening the Sinty Key session…"));
         greetd_create_session(BADGE_USER);
         return;
     }
     if (status_text[0] == '\0')
-        snprintf(status_text, sizeof status_text, "%s", "Touch the fingerprint sensor or enter your password");
+        snprintf(status_text, sizeof status_text, "%s", _("Touch the fingerprint sensor or enter your password"));
     greetd_create_session(users[sel_user].username);
 }
 
@@ -871,7 +881,7 @@ static bool read_exact(int fd, void *buf, size_t n) {
  * `sintykey recover`. Auth is the recovery code; a wrong one is rejected by sintykey. */
 static void run_recover(const char *code, const char *newpin) {
     struct passwd *pw = (n_users > 0) ? getpwnam(users[sel_user].username) : NULL;
-    if (!pw) { snprintf(status_text, sizeof status_text, "User not found"); status_error = true; recovery_step = 0; render_all(); return; }
+    if (!pw) { snprintf(status_text, sizeof status_text, "%s", _("User not found")); status_error = true; recovery_step = 0; render_all(); return; }
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     /* bound the round-trip: this runs on the Wayland event-loop thread, so a hung
      * recoverd would freeze the whole greeter (no login for anyone). A timeout reads
@@ -886,7 +896,7 @@ static void run_recover(const char *code, const char *newpin) {
     strncpy(a.sun_path, "/run/sinty-recoverd.sock", sizeof a.sun_path - 1);
     if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof a) != 0) {
         if (s >= 0) close(s);
-        snprintf(status_text, sizeof status_text, "Recovery service unavailable");
+        snprintf(status_text, sizeof status_text, "%s", _("Recovery service unavailable"));
         status_error = true; recovery_step = 0; render_all(); return;
     }
     dprintf(s, "%u\n%s\n%s\n", (unsigned)pw->pw_uid, code, newpin);
@@ -894,15 +904,15 @@ static void run_recover(const char *code, const char *newpin) {
     ssize_t n = read(s, resp, sizeof resp - 1);
     close(s);
     if (n >= 3 && strncmp(resp, "OK\n", 3) == 0) {
-        snprintf(status_text, sizeof status_text, "PIN reset. Log in with your new PIN.");
+        snprintf(status_text, sizeof status_text, "%s", _("PIN reset. Log in with your new PIN."));
         status_error = false;
         recovery_mode = false; recovery_step = 0; /* back to the normal login, same session */
         restart_authentication();
     } else if (n > 0 && strncmp(resp, "BLOCKED", 7) == 0) {
-        snprintf(status_text, sizeof status_text, "Too many attempts. Try again later.");
+        snprintf(status_text, sizeof status_text, "%s", _("Too many attempts. Try again later."));
         status_error = true; recovery_step = 0;
     } else {
-        snprintf(status_text, sizeof status_text, "Recovery failed. Check your recovery code.");
+        snprintf(status_text, sizeof status_text, "%s", _("Recovery failed. Check your recovery code."));
         status_error = true; recovery_step = 0;
     }
     render_all();
@@ -943,14 +953,14 @@ static void submit_password(void) {
         greetd_post_response(pending_password);
         pending_password[0] = '\0';
         auth_prompt_waiting = false;
-        snprintf(status_text, sizeof status_text, "%s", "Authenticating…");
+        snprintf(status_text, sizeof status_text, "%s", _("Authenticating…"));
     } else {
-        snprintf(status_text, sizeof status_text, "%s", "Waiting for fingerprint or password prompt");
+        snprintf(status_text, sizeof status_text, "%s", _("Waiting for fingerprint or password prompt"));
     }
     status_error = false;
     render_all();
     wl_display_flush(display);
-    if (preview) { snprintf(status_text, sizeof status_text, "Preview"); render_all(); return; }
+    if (preview) { snprintf(status_text, sizeof status_text, "%s", _("Preview")); render_all(); return; }
 }
 
 static void greetd_handle(void) {
@@ -996,7 +1006,7 @@ static void greetd_handle(void) {
                         greetd_post_response(pending_password);
                         pending_password[0] = '\0';
                         auth_prompt_waiting = false;
-                        snprintf(status_text, sizeof status_text, "%s", "Authenticating…");
+                        snprintf(status_text, sizeof status_text, "%s", _("Authenticating…"));
                         status_error = false;
                     } else {
                         auth_prompt_waiting = true;
@@ -1022,7 +1032,7 @@ static void greetd_handle(void) {
                 }
             } else if (g_strcmp0(type, "error") == 0) {
                 const char *desc = json_object_has_member(root, "description")
-                    ? json_object_get_string_member(root, "description") : "Authentication failed";
+                    ? json_object_get_string_member(root, "description") : _("Authentication failed");
                 bool was_authenticating = awaiting_auth;
                 bool requested_restart = auth_restart_pending;
                 awaiting_auth = false;
@@ -1040,14 +1050,13 @@ static void greetd_handle(void) {
                         ? json_object_get_string_member(root, "error_type") : "";
                     bool wrong = g_strcmp0(etype, "auth_error") == 0 || g_str_has_prefix(desc, "pam_");
                     if (!sinty_wait_text(status_text, sizeof status_text))
-                        snprintf(status_text, sizeof status_text, wrong ? "Incorrect %s" : "%s",
-                            wrong ? (auth_is_pin ? (auth_has_tpm ? "PIN" : "passphrase") : "password") : desc);
+                        snprintf(status_text, sizeof status_text, "%s", wrong ? wrong_secret() : desc);
                     status_error = true;
                 }
                 if (badge_session && !requested_restart) {
                     badge_session = false;
                     badge_end();
-                    snprintf(status_text, sizeof status_text, "%s", "The Sinty Key session failed to start.");
+                    snprintf(status_text, sizeof status_text, "%s", _("The Sinty Key session failed to start."));
                     status_error = true;
                 }
                 bool failed = status_error;
@@ -1382,8 +1391,8 @@ static bool in_rect(struct rect *r) {
 static void say_field(void) {
     struct g_user *u = n_users > 0 ? &users[sel_user] : NULL;
     char text[600];
-    snprintf(text, sizeof text, "%s. %s, text field.",
-             u ? (u->realname[0] ? u->realname : u->username) : "Login screen", auth_label());
+    snprintf(text, sizeof text, _("%s. %s, text field."),
+             u ? (u->realname[0] ? u->realname : u->username) : _("Login screen"), auth_label());
     loginui_access_say(&access_options, text);
 }
 
@@ -1394,17 +1403,17 @@ static void say_focus(void) {
         say_field();
         return;
     case FOCUS_USERS:
-        snprintf(text, sizeof text, "User %s, %d of %d. Use the left and right arrows to change.",
+        snprintf(text, sizeof text, _("User %s, %d of %d. Use the left and right arrows to change."),
                  users[sel_user].realname[0] ? users[sel_user].realname : users[sel_user].username, sel_user + 1, n_users);
         break;
     case FOCUS_SESSION:
-        snprintf(text, sizeof text, "Session %s. Press Space to change.", sessions[sel_session].name);
+        snprintf(text, sizeof text, _("Session %s. Press Space to change."), sessions[sel_session].name);
         break;
     case FOCUS_ACCESS:
-        snprintf(text, sizeof text, "Accessibility, button.");
+        snprintf(text, sizeof text, "%s", _("Accessibility, button."));
         break;
     default:
-        snprintf(text, sizeof text, "Power, button.");
+        snprintf(text, sizeof text, "%s", _("Power, button."));
         break;
     }
     loginui_access_say(&access_options, text);
@@ -1452,7 +1461,7 @@ static void open_power(bool open, bool from_keyboard) {
     power_open = open;
     power_focus = open && from_keyboard ? 0 : -1;
     if (open) loginui_access_open(&access_options, false, false);
-    if (power_focus >= 0) loginui_access_say(&access_options, power_labels[0]);
+    if (power_focus >= 0) loginui_access_say(&access_options, _(power_labels[0]));
 }
 
 static void open_access(bool open, bool from_keyboard) {
@@ -1492,7 +1501,7 @@ static bool power_key(xkb_keysym_t sym) {
         return true;
     default: return false;
     }
-    if (power_open) loginui_access_say(&access_options, power_labels[power_focus]);
+    if (power_open) loginui_access_say(&access_options, _(power_labels[power_focus]));
     else say_focus();
     render_all();
     return true;
@@ -1724,7 +1733,7 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial,
     switch (sym) {
     case XKB_KEY_Return:
     case XKB_KEY_KP_Enter:
-        loginui_access_say(&access_options, "Signing in");
+        loginui_access_say(&access_options, _("Signing in"));
         submit_password();
         return;
     case XKB_KEY_BackSpace:
@@ -2004,12 +2013,12 @@ static void badge_reply(GObject *source, GAsyncResult *res, gpointer data) {
     badge_opening = false;
     if (!v) {
         char *name = err ? g_dbus_error_get_remote_error(err) : NULL;
-        const char *why = "Couldn't open the Sinty Key.";
-        if (name && g_str_has_suffix(name, ".WrongPin")) why = "Incorrect PIN";
-        else if (name && g_str_has_suffix(name, ".Disabled")) why = "This computer does not open sessions from a Sinty Key.";
-        else if (name && g_str_has_suffix(name, ".Unverified")) why = "Unverified system, the Sinty Key stays locked.";
+        const char *why = _("Couldn't open the Sinty Key.");
+        if (name && g_str_has_suffix(name, ".WrongPin")) why = _("Incorrect PIN");
+        else if (name && g_str_has_suffix(name, ".Disabled")) why = _("This computer does not open sessions from a Sinty Key.");
+        else if (name && g_str_has_suffix(name, ".Unverified")) why = _("Unverified system, the Sinty Key stays locked.");
         else if (name && g_str_has_suffix(name, ".Busy")) why = "A Sinty Key session is already open.";
-        else if (name && g_str_has_suffix(name, ".SecurityKeyRequired")) why = "Insert this Sinty Key's security key and touch it.";
+        else if (name && g_str_has_suffix(name, ".SecurityKeyRequired")) why = _("Insert this Sinty Key's security key and touch it.");
         snprintf(status_text, sizeof status_text, "%s", why);
         status_error = true;
         g_free(name);
@@ -2027,7 +2036,7 @@ static void badge_reply(GObject *source, GAsyncResult *res, gpointer data) {
 
 static void badge_open(const char *pin) {
     badge_opening = true;
-    snprintf(status_text, sizeof status_text, "%s", "Opening the Sinty Key…");
+    snprintf(status_text, sizeof status_text, "%s", _("Opening the Sinty Key…"));
     status_error = false;
     g_dbus_proxy_call(keyd, "Badge", g_variant_new("(ss)", key_device, pin),
                       G_DBUS_CALL_FLAGS_NONE, 60000, NULL, badge_reply, NULL);
@@ -2044,11 +2053,11 @@ static bool key_for_selected(void) {
 }
 
 static const char *key_text(void) {
-    if (key_foreign()) return "Sinty Key from another computer. Enter its PIN.";
+    if (key_foreign()) return _("Sinty Key from another computer. Enter its PIN.");
     if (!key_for_selected()) return NULL;
-    if (strcmp(key_state, "copy") == 0) return "This Sinty Key is an older copy. Open it with the recovery code.";
-    if (strcmp(key_state, "locked") == 0) return "Sinty Key connected. Enter your PIN.";
-    return "Sinty Key open";
+    if (strcmp(key_state, "copy") == 0) return _("This Sinty Key is an older copy. Open it with the recovery code.");
+    if (strcmp(key_state, "locked") == 0) return _("Sinty Key connected. Enter your PIN.");
+    return _("Sinty Key open");
 }
 
 static void keyd_refresh(void) {
@@ -2106,6 +2115,11 @@ static void keyd_attach(const char *username) {
 }
 
 int main(int argc, char **argv) {
+    setlocale(LC_ALL, "");
+    setlocale(LC_NUMERIC, "C");
+    bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
+    bind_textdomain_codeset(GETTEXT_PACKAGE, "UTF-8");
+    textdomain(GETTEXT_PACKAGE);
     loginui_gesture_init(&gesture);
     loginui_access_load(&access_options);
     t_start_ms = now_ms();

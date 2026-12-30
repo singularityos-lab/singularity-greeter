@@ -3,7 +3,14 @@ project('singularity-greeter', 'c',
   meson_version: '>= 0.59.0',
 )
 
-add_project_arguments('-D_GNU_SOURCE', language: 'c')
+add_project_arguments(
+  '-D_GNU_SOURCE',
+  '-DGETTEXT_PACKAGE="singularity-greeter"',
+  '-DLOCALEDIR="@0@"'.format(get_option('prefix') / get_option('localedir')),
+  language: 'c',
+)
+
+i18n = import('i18n')
 
 wayland_scanner = find_program('wayland-scanner')
 
@@ -45,3 +52,4 @@ install_data('data/dev.sinty.greeter.gschema.xml',
   install_dir: get_option('datadir') / 'glib-2.0' / 'schemas'
 )
 
+subdir('po')
